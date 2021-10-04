@@ -380,6 +380,11 @@ void _glfwInputError(int code, const char* format, ...)
             strcpy(description, "ERROR: UNKNOWN GLFW ERROR");
     }
 
+#if defined(_GLFW_COCOA)
+    if (_glfwCaptureErrorCocoa(code, description))
+        return;
+#endif
+
     if (_glfw.initialized)
     {
         error = _glfwPlatformGetTls(&_glfw.errorSlot);

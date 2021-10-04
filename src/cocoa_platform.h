@@ -162,8 +162,17 @@ typedef struct _GLFWwindowNS
     id              layer;
 
     GLFWbool        maximized;
-    GLFWbool        occluded;
+    _Atomic GLFWbool occluded;
     GLFWbool        scaleFramebuffer;
+
+    // AppKit reads these between GLFW calls, while the owner can change
+    // the corresponding shared fields before entering the platform API.
+    int             cursorMode;
+    uint64_t        cursorModeGeneration;
+    _GLFWcursor*    cursor;
+    GLFWbool        textInputFocus;
+    CGRect          preeditRect;
+    GLFWvidmode     videoMode;
 
     // Cached window properties to filter out duplicate events
     int             width, height;
@@ -180,6 +189,7 @@ typedef struct _GLFWwindowNS
 //
 typedef struct _GLFWlibraryNS
 {
+    id                  eventCondition;
     CGEventSourceRef    eventSource;
     id                  delegate;
     GLFWbool            cursorHidden;
@@ -239,6 +249,38 @@ typedef struct _GLFWcursorNS
     id              object;
 } _GLFWcursorNS;
 
+
+// A non-nil eventCondition means a host toolkit owns the AppKit run loop.
+GLFWbool _glfwCaptureErrorCocoa(int code, const char* description);
+
+#if defined(__OBJC__)
+void _glfwDispatchCocoa(void (^operation)(void));
+void _glfwPostEventCocoa(_GLFWwindow* window, void (^event)(void));
+void _glfwDiscardEventsCocoa(_GLFWwindow* window);
+void _glfwProcessEventsCocoa(double timeout);
+void _glfwWakeCocoa(void);
+
+// Re-enter the platform function on AppKit's thread.  Calls made by AppKit
+// itself, including nested platform calls, go straight to the implementation.
+#define _GLFW_COCOA_MAIN(call)                        \
+    do {                                              \
+        if (![NSThread isMainThread])                 \
+        {                                             \
+            _glfwDispatchCocoa(^{ call; });           \
+            return;                                   \
+        }                                             \
+    } while (0)
+
+#define _GLFW_COCOA_RETURN(call)                      \
+    do {                                              \
+        if (![NSThread isMainThread])                 \
+        {                                             \
+            __block __typeof__(call) result;          \
+            _glfwDispatchCocoa(^{ result = call; });  \
+            return result;                            \
+        }                                             \
+    } while (0)
+#endif
 
 GLFWbool _glfwConnectCocoa(int platformID, _GLFWplatform* platform);
 int _glfwInitCocoa(void);

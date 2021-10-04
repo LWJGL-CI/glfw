@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - master
+      - macos-async
 
 permissions:
   contents: read
@@ -14,187 +14,6 @@ env:
   GLFW_PARAMS: -DGLFW_LIBRARY_TYPE=SHARED -DGLFW_BUILD_EXAMPLES=OFF -DGLFW_BUILD_TESTS=OFF -DGLFW_BUILD_DOCS=OFF -DCMAKE_BUILD_TYPE=Release
 
 jobs:
-  linux:
-    name: Linux ${{ matrix.ARCH }}
-    runs-on: ${{ matrix.RUNNER }}
-    container: ${{ matrix.CONTAINER }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - ARCH: x64
-            RUNNER: ubuntu-latest
-            # Build against glibc 2.28 with GCC 15.
-            CONTAINER: almalinux:8@sha256:4a87d2615a770506e204c27d6248ac97f4df67f4e41e2e9c47c81f0ed0be98cb
-            CPU_FLAGS: -march=x86-64-v2
-          - ARCH: arm64
-            RUNNER: ubuntu-24.04-arm
-            DEB_ARCH: arm64
-          - ARCH: ppc64le
-            RUNNER: ubuntu-24.04
-            DEB_ARCH: ppc64el
-            TRIPLET: powerpc64le-linux-gnu
-            CPU_FLAGS: -mcpu=powerpc64le
-          - ARCH: riscv64
-            RUNNER: ubuntu-24.04
-            DEB_ARCH: riscv64
-            TRIPLET: riscv64-linux-gnu
-            CPU_FLAGS: -march=rv64g
-    env:
-      TRIPLET: ${{ matrix.TRIPLET }}
-      DEB_ARCH: ${{ matrix.DEB_ARCH }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Install build dependencies and activate GCC 15
-        if: matrix.ARCH == 'x64'
-        run: |
-          dnf -y install git epel-release dnf-plugins-core
-          dnf config-manager --set-enabled powertools
-          dnf -y install gcc-toolset-15-gcc gcc-toolset-15-gcc-c++ make cmake pkgconf-pkg-config awscli
-          dnf -y install \
-            libXrandr-devel \
-            libXinerama-devel \
-            libXcursor-devel \
-            libXi-devel \
-            libXext-devel \
-            libxkbcommon-devel \
-            wayland-devel \
-            wayland-protocols-devel
-          source /opt/rh/gcc-toolset-15/enable
-          test "$(gcc -dumpversion)" = 15
-          echo /opt/rh/gcc-toolset-15/root/usr/bin >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 5
-          persist-credentials: false
-      - name: Configure Ubuntu ports
-        if: matrix.TRIPLET
-        run: |
-          sudo sed -i '/^Architectures:/d; /^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
-          sudo tee /etc/apt/sources.list.d/ci-ubuntu-ports.sources >/dev/null <<EOF
-          Types: deb
-          URIs: https://ports.ubuntu.com/ubuntu-ports/
-          Suites: noble noble-updates noble-backports noble-security
-          Components: main restricted universe multiverse
-          Architectures: $DEB_ARCH
-          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-          EOF
-          sudo dpkg --add-architecture "$DEB_ARCH"
-      - name: Install GCC 14 and build dependencies
-        if: matrix.ARCH != 'x64'
-        run: |
-          sudo apt-get update
-          if [[ -n "$TRIPLET" ]]; then
-            toolchain=("gcc-14-$TRIPLET" "g++-14-$TRIPLET" "libc6-dev-$DEB_ARCH-cross")
-          else
-            toolchain=(gcc-14 g++-14)
-          fi
-          sudo apt-get -yq --no-install-recommends install "${toolchain[@]}" cmake pkg-config libwayland-bin wayland-protocols \
-            libxrandr-dev:$DEB_ARCH \
-            libxinerama-dev:$DEB_ARCH \
-            libxcursor-dev:$DEB_ARCH \
-            libxi-dev:$DEB_ARCH \
-            libxext-dev:$DEB_ARCH \
-            libxkbcommon-dev:$DEB_ARCH \
-            libwayland-dev:$DEB_ARCH
-      - name: Configure build
-        env:
-          CFLAGS: -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 ${{ matrix.CPU_FLAGS }}
-          CXXFLAGS: ${{ matrix.CPU_FLAGS }}
-        run: |
-          target=()
-          if [[ -n "$TRIPLET" ]]; then
-            export CC="$TRIPLET-gcc-14" CXX="$TRIPLET-g++-14"
-            export PKG_CONFIG_LIBDIR="/usr/lib/$TRIPLET/pkgconfig:/usr/share/pkgconfig"
-            target=(-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=${{ matrix.ARCH }})
-          elif [[ "${{ matrix.ARCH }}" == arm64 ]]; then
-            export CC=gcc-14 CXX=g++-14
-          else
-            export CC=gcc CXX=g++
-          fi
-          cmake -B build $GLFW_PARAMS -DGLFW_BUILD_WAYLAND=ON "${target[@]}"
-      - name: Build
-        run: |
-          cmake --build build --parallel
-          "${TRIPLET:+$TRIPLET-}strip" build/src/libglfw.so
-      - name: Check glibc 2.28 compatibility
-        if: matrix.ARCH == 'x64'
-        run: |
-          lib=build/src/libglfw.so
-          version=$(readelf -W --version-info "$lib" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
-          echo "$lib requires $version (maximum GLIBC_2.28)"
-          printf '%s\n' "$version" GLIBC_2.28 | sort -VC
-      - name: Record git revision
-        run: |
-          git config --global --add safe.directory "$PWD"
-          git log --first-parent --pretty=format:%H --skip 4 -n 1 > revision.git
-          cat revision.git
-          echo
-      - name: Upload artifacts
-        env: &aws
-          AWS_DEFAULT_REGION: us-east-1
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-        run: |
-          aws s3 cp build/src/libglfw.so s3://lwjgl-build/nightly/linux/${{ matrix.ARCH }}/ ${{ env.S3_PARAMS }}
-          aws s3 cp revision.git s3://lwjgl-build/nightly/linux/${{ matrix.ARCH }}/libglfw.so.git ${{ env.S3_PARAMS }}
-
-  freebsd:
-    name: FreeBSD x64
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 5
-          persist-credentials: false
-      - name: Start VM
-        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
-        with:
-          operating_system: freebsd
-          architecture: x86-64
-          version: '14.4'
-          memory: 4G
-          environment_variables: GLFW_PARAMS
-      - name: Install build dependencies
-        shell: cpa.sh {0}
-        run: sudo pkg install -y cmake gmake pkgconf
-      - name: Install dependencies
-        shell: cpa.sh {0}
-        run: |
-          sudo pkg install -y \
-            libXrandr \
-            libXinerama \
-            libXcursor \
-            libXi \
-            libXext \
-            libxkbcommon \
-            wayland \
-            wayland-protocols \
-            libevdev \
-            evdev-proto
-      - name: Configure build
-        shell: cpa.sh {0}
-        run: cmake -B build $GLFW_PARAMS -DGLFW_BUILD_WAYLAND=ON -DCMAKE_C_FLAGS="-march=x86-64-v2 -std=c99 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0" -DCMAKE_CXX_FLAGS="-march=x86-64-v2"
-      - name: Build
-        shell: cpa.sh {0}
-        run: |
-          cmake --build build --parallel
-          strip build/src/libglfw.so
-      - name: Record git revision
-        run: |
-          git config --global --add safe.directory "$PWD"
-          git log --first-parent --pretty=format:%H --skip 4 -n 1 > revision.git
-          cat revision.git
-          echo
-      - name: Upload artifacts
-        env: *aws
-        run: |
-          aws s3 cp build/src/libglfw.so s3://lwjgl-build/nightly/freebsd/x64/ ${{ env.S3_PARAMS }}
-          aws s3 cp revision.git s3://lwjgl-build/nightly/freebsd/x64/libglfw.so.git ${{ env.S3_PARAMS }}
-
   macos:
     name: macOS ${{ matrix.ARCH }}
     runs-on: ${{ matrix.RUNNER }}
@@ -212,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
       - name: Configure build
         env:
@@ -225,53 +44,36 @@ jobs:
         run: |
           cmake --build build --parallel
           strip -u -r build/src/libglfw.dylib
+      - name: Test standalone GLFW
+        timeout-minutes: 1
+        run: |
+          clang -Wall -Werror tests/cocoa_standalone.m -Iinclude -Ideps \
+            -framework Cocoa -framework QuartzCore \
+            -Lbuild/src -lglfw -Wl,-rpath,"$PWD/build/src" -o build/cocoa_standalone
+          build/cocoa_standalone
+      - name: Set up JDK 25 for the AWT test
+        if: matrix.ARCH == 'arm64'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: '25'
+      - name: Test GLFW with AWT
+        timeout-minutes: 3
+        run: |
+          clang -Wall -Werror -dynamiclib tests/cocoa_awt.m -Iinclude \
+            -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/darwin" -framework Cocoa \
+            -Lbuild/src -lglfw -Wl,-rpath,"$PWD/build/src" -o build/libcocoa_awt.dylib
+          java --enable-native-access=ALL-UNNAMED tests/CocoaAWT.java build/libcocoa_awt.dylib
       - name: Record git revision
         run: |
-          git log --first-parent --pretty=format:%H --skip 4 -n 1 > revision.git
+          git log --first-parent --pretty=format:%H --skip 5 -n 1 > revision.git
           cat revision.git
           echo
       - name: Upload artifacts
-        env: *aws
-        run: |
-          aws s3 cp build/src/libglfw.dylib s3://lwjgl-build/nightly/macosx/${{ matrix.ARCH }}/ ${{ env.S3_PARAMS }}
-          aws s3 cp revision.git s3://lwjgl-build/nightly/macosx/${{ matrix.ARCH }}/libglfw.dylib.git ${{ env.S3_PARAMS }}
-
-  windows:
-    name: Windows ${{ matrix.ARCH }}
-    runs-on: ${{ matrix.RUNNER }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - ARCH: x64
-            RUNNER: windows-2025
-            PLATFORM: x64
-            CPU_FLAGS: /arch:SSE4.2
-          - ARCH: arm64
-            RUNNER: windows-11-arm
-            PLATFORM: ARM64
-    defaults:
-      run:
-        shell: cmd
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 5
-          persist-credentials: false
-      - name: Configure build
         env:
-          CFLAGS: ${{ matrix.CPU_FLAGS }}
-          CXXFLAGS: ${{ matrix.CPU_FLAGS }}
-        run: cmake -B build -G "Visual Studio 18 2026" -A ${{ matrix.PLATFORM }} %GLFW_PARAMS% -DUSE_MSVC_RUNTIME_LIBRARY_DLL=OFF
-      - name: Build
-        run: cmake --build build --parallel --config Release
-      - name: Record git revision
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         run: |
-          git log --first-parent --pretty=format:%%H --skip 4 -n 1 > revision.git
-          type revision.git
-          echo(
-      - name: Upload artifacts
-        env: *aws
-        run: |
-          aws s3 cp build\src\Release\glfw3.dll s3://lwjgl-build/nightly/windows/${{ matrix.ARCH }}/glfw.dll ${{ env.S3_PARAMS }} || exit /b 1
-          aws s3 cp revision.git s3://lwjgl-build/nightly/windows/${{ matrix.ARCH }}/glfw.dll.git ${{ env.S3_PARAMS }}
+          aws s3 cp build/src/libglfw.dylib s3://lwjgl-build/nightly/macosx/${{ matrix.ARCH }}/libglfw_async.dylib ${{ env.S3_PARAMS }}
+          aws s3 cp revision.git s3://lwjgl-build/nightly/macosx/${{ matrix.ARCH }}/libglfw_async.dylib.git ${{ env.S3_PARAMS }}

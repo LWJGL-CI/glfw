@@ -469,13 +469,16 @@ static GLFWbool initializeTIS(void)
 
 - (void)applicationDidChangeScreenParameters:(NSNotification *) notification
 {
-    for (_GLFWwindow* window = _glfw.windowListHead;  window;  window = window->next)
-    {
-        if (window->context.client != GLFW_NO_API)
-            [window->context.nsgl.object update];
-    }
+    _glfwPostEventCocoa(NULL, ^{
+        _glfwDispatchCocoa(^{
+            for (_GLFWwindow* window = _glfw.windowListHead;  window;  window = window->next)
+            {
+                [window->context.nsgl.object update];
+            }
+        });
 
-    _glfwPollMonitorsCocoa();
+        _glfwPollMonitorsCocoa();
+    });
 }
 
 - (void)applicationWillFinishLaunching:(NSNotification *)notification
@@ -504,8 +507,10 @@ static GLFWbool initializeTIS(void)
 
 - (void)applicationDidHide:(NSNotification *)notification
 {
-    for (int i = 0;  i < _glfw.monitorCount;  i++)
-        _glfwRestoreVideoModeCocoa(_glfw.monitors[i]);
+    _glfwPostEventCocoa(NULL, ^{
+        for (int i = 0;  i < _glfw.monitorCount;  i++)
+            _glfwRestoreVideoModeCocoa(_glfw.monitors[i]);
+    });
 }
 
 @end // GLFWApplicationDelegate
@@ -603,6 +608,44 @@ GLFWbool _glfwConnectCocoa(int platformID, _GLFWplatform* platform)
 
 int _glfwInitCocoa(void)
 {
+    if (![NSThread isMainThread])
+    {
+        // Without an initialized host there may be nobody servicing the
+        // main queue.  In particular, do not dispatch the failure cleanup.
+        if (!NSApp)
+        {
+            _glfwInputError(GLFW_PLATFORM_ERROR,
+                            "Cocoa: Initialize the host toolkit before glfwInit");
+            return GLFW_FALSE;
+        }
+
+        // NSApp can outlive its event loop.  Probe the queue before allocating
+        // hosted state so failure cleanup never has to dispatch to a stalled
+        // main thread.  A late probe must not touch GLFW or the caller's stack.
+        dispatch_group_t probe = dispatch_group_create();
+        dispatch_group_async(probe, dispatch_get_main_queue(), ^{});
+        const long timedOut = dispatch_group_wait(probe,
+            dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        dispatch_release(probe);
+        if (timedOut)
+        {
+            _glfwInputError(GLFW_PLATFORM_ERROR,
+                            "Cocoa: Host toolkit is not servicing the main queue");
+            return GLFW_FALSE;
+        }
+
+        _glfw.ns.eventCondition = [[NSCondition alloc] init];
+        if (!_glfw.ns.eventCondition)
+        {
+            _glfwInputError(GLFW_OUT_OF_MEMORY, NULL);
+            return GLFW_FALSE;
+        }
+
+        __block int result;
+        _glfwDispatchCocoa(^{ result = _glfwInitCocoa(); });
+        return result;
+    }
+
     @autoreleasepool {
 
     _glfw.ns.helper = [[GLFWHelper alloc] init];
@@ -621,26 +664,44 @@ int _glfwInitCocoa(void)
         return GLFW_FALSE;
     }
 
-    [NSApp setDelegate:_glfw.ns.delegate];
-
-    NSEvent* (^block)(NSEvent*) = ^ NSEvent* (NSEvent* event)
+    if (_glfw.ns.eventCondition)
     {
-        if ([event modifierFlags] & NSEventModifierFlagCommand)
-            [[NSApp keyWindow] sendEvent:event];
+        // AWT owns application lifetime, menus, shortcuts and termination.
+        NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+        [center addObserver:_glfw.ns.delegate
+                   selector:@selector(applicationDidChangeScreenParameters:)
+                       name:NSApplicationDidChangeScreenParametersNotification
+                     object:NSApp];
+        [center addObserver:_glfw.ns.delegate
+                   selector:@selector(applicationDidHide:)
+                       name:NSApplicationDidHideNotification
+                     object:NSApp];
+    }
+    else
+    {
+        [NSApp setDelegate:_glfw.ns.delegate];
 
-        return event;
-    };
+        // In hosted mode OpenJDK's NSApplicationAWT already forwards
+        // Command-key releases to the key window in sendEvent:.
+        NSEvent* (^block)(NSEvent*) = ^ NSEvent* (NSEvent* event)
+        {
+            if ([event modifierFlags] & NSEventModifierFlagCommand)
+                [[NSApp keyWindow] sendEvent:event];
 
-    _glfw.ns.keyUpMonitor =
-        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyUp
-                                              handler:block];
+            return event;
+        };
 
-    if (_glfw.hints.init.ns.chdir)
-        changeToResourcesDirectory();
+        _glfw.ns.keyUpMonitor =
+            [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyUp
+                                                  handler:block];
 
-    // Press and Hold prevents some keys from emitting repeated characters
-    NSDictionary* defaults = @{@"ApplePressAndHoldEnabled":@NO};
-    [[NSUserDefaults standardUserDefaults] registerDefaults:defaults];
+        if (_glfw.hints.init.ns.chdir)
+            changeToResourcesDirectory();
+
+        // Press and Hold prevents some keys from emitting repeated characters
+        NSDictionary* defaults = @{@"ApplePressAndHoldEnabled":@NO};
+        [[NSUserDefaults standardUserDefaults] registerDefaults:defaults];
+    }
 
     [[NSNotificationCenter defaultCenter]
         addObserver:_glfw.ns.helper
@@ -661,12 +722,15 @@ int _glfwInitCocoa(void)
 
     _glfwPollMonitorsCocoa();
 
-    if (![[NSRunningApplication currentApplication] isFinishedLaunching])
-        [NSApp run];
+    if (!_glfw.ns.eventCondition)
+    {
+        if (![[NSRunningApplication currentApplication] isFinishedLaunching])
+            [NSApp run];
 
-    // In case we are unbundled, make us a proper UI application
-    if (_glfw.hints.init.ns.menubar)
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        // In case we are unbundled, make us a proper UI application
+        if (_glfw.hints.init.ns.menubar)
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    }
 
     return GLFW_TRUE;
 
@@ -675,6 +739,11 @@ int _glfwInitCocoa(void)
 
 void _glfwTerminateCocoa(void)
 {
+    if (!_glfw.ns.helper && !_glfw.ns.eventCondition)
+        return;
+
+    _GLFW_COCOA_MAIN(_glfwTerminateCocoa());
+
     @autoreleasepool {
 
     if (_glfw.ns.inputSource)
@@ -692,7 +761,9 @@ void _glfwTerminateCocoa(void)
 
     if (_glfw.ns.delegate)
     {
-        [NSApp setDelegate:nil];
+        [[NSNotificationCenter defaultCenter] removeObserver:_glfw.ns.delegate];
+        if ([NSApp delegate] == _glfw.ns.delegate)
+            [NSApp setDelegate:nil];
         [_glfw.ns.delegate release];
         _glfw.ns.delegate = nil;
     }
@@ -718,6 +789,8 @@ void _glfwTerminateCocoa(void)
     _glfwTerminateEGL();
     _glfwTerminateOSMesa();
 
+    _glfwDiscardEventsCocoa(NULL);
+    [_glfw.ns.eventCondition release];
     memset(&_glfw.ns, 0, sizeof(_glfw.ns));
 
     } // autoreleasepool

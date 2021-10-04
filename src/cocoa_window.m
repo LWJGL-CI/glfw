@@ -72,12 +72,12 @@ static void showCursor(_GLFWwindow* window)
 //
 static void updateCursorImage(_GLFWwindow* window)
 {
-    if (window->cursorMode == GLFW_CURSOR_NORMAL)
+    if (window->ns.cursorMode == GLFW_CURSOR_NORMAL)
     {
         showCursor(window);
 
-        if (window->cursor)
-            [(NSCursor*) window->cursor->ns.object set];
+        if (window->ns.cursor)
+            [(NSCursor*) window->ns.cursor->ns.object set];
         else
             [[NSCursor arrowCursor] set];
     }
@@ -89,7 +89,7 @@ static void updateCursorImage(_GLFWwindow* window)
 //
 static void updateCursorMode(_GLFWwindow* window)
 {
-    if (window->cursorMode == GLFW_CURSOR_DISABLED)
+    if (window->ns.cursorMode == GLFW_CURSOR_DISABLED)
     {
         _glfw.ns.disabledCursorWindow = window;
         _glfwGetCursorPosCocoa(window,
@@ -116,7 +116,7 @@ static void updateCursorMode(_GLFWwindow* window)
 //
 static void acquireMonitor(_GLFWwindow* window)
 {
-    _glfwSetVideoModeCocoa(window->monitor, &window->videoMode);
+    _glfwSetVideoModeCocoa(window->monitor, &window->ns.videoMode);
     const CGRect bounds = CGDisplayBounds(window->monitor->ns.displayID);
     const NSRect frame = NSMakeRect(bounds.origin.x,
                                     _glfwTransformYCocoa(bounds.origin.y + bounds.size.height - 1),
@@ -225,14 +225,15 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
 - (BOOL)windowShouldClose:(id)sender
 {
-    _glfwInputWindowCloseRequest(window);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputWindowCloseRequest(window);
+    });
     return NO;
 }
 
 - (void)windowDidResize:(NSNotification *)notification
 {
-    if (window->context.source == GLFW_NATIVE_CONTEXT_API)
-        [window->context.nsgl.object update];
+    [window->context.nsgl.object update];
 
     if (_glfw.ns.disabledCursorWindow == window)
         _glfwCenterCursorInContentArea(window);
@@ -241,7 +242,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     if (window->ns.maximized != maximized)
     {
         window->ns.maximized = maximized;
-        _glfwInputWindowMaximize(window, maximized);
+        _glfwPostEventCocoa(window, ^{
+            _glfwInputWindowMaximize(window, maximized);
+        });
     }
 
     const NSRect contentRect = [window->ns.view frame];
@@ -252,7 +255,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     {
         window->ns.fbWidth  = fbRect.size.width;
         window->ns.fbHeight = fbRect.size.height;
-        _glfwInputFramebufferSize(window, fbRect.size.width, fbRect.size.height);
+        _glfwPostEventCocoa(window, ^{
+            _glfwInputFramebufferSize(window, fbRect.size.width, fbRect.size.height);
+        });
     }
 
     if (contentRect.size.width != window->ns.width ||
@@ -260,21 +265,24 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     {
         window->ns.width  = contentRect.size.width;
         window->ns.height = contentRect.size.height;
-        _glfwInputWindowSize(window, contentRect.size.width, contentRect.size.height);
+        _glfwPostEventCocoa(window, ^{
+            _glfwInputWindowSize(window, contentRect.size.width, contentRect.size.height);
+        });
     }
 }
 
 - (void)windowDidMove:(NSNotification *)notification
 {
-    if (window->context.source == GLFW_NATIVE_CONTEXT_API)
-        [window->context.nsgl.object update];
+    [window->context.nsgl.object update];
 
     if (_glfw.ns.disabledCursorWindow == window)
         _glfwCenterCursorInContentArea(window);
 
     int x, y;
     _glfwGetWindowPosCocoa(window, &x, &y);
-    _glfwInputWindowPos(window, x, y);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputWindowPos(window, x, y);
+    });
 }
 
 - (void)windowDidMiniaturize:(NSNotification *)notification
@@ -282,7 +290,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     if (window->monitor)
         releaseMonitor(window);
 
-    _glfwInputWindowIconify(window, GLFW_TRUE);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputWindowIconify(window, GLFW_TRUE);
+    });
 }
 
 - (void)windowDidDeminiaturize:(NSNotification *)notification
@@ -290,7 +300,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     if (window->monitor)
         acquireMonitor(window);
 
-    _glfwInputWindowIconify(window, GLFW_FALSE);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputWindowIconify(window, GLFW_FALSE);
+    });
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification
@@ -298,16 +310,20 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     if (_glfw.ns.disabledCursorWindow == window)
         _glfwCenterCursorInContentArea(window);
 
-    _glfwInputWindowFocus(window, GLFW_TRUE);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputWindowFocus(window, GLFW_TRUE);
+    });
     updateCursorMode(window);
 }
 
 - (void)windowDidResignKey:(NSNotification *)notification
 {
-    if (window->monitor && window->autoIconify)
-        _glfwIconifyWindowCocoa(window);
+    _glfwPostEventCocoa(window, ^{
+        if (window->monitor && window->autoIconify)
+            _glfwIconifyWindowCocoa(window);
 
-    _glfwInputWindowFocus(window, GLFW_FALSE);
+        _glfwInputWindowFocus(window, GLFW_FALSE);
+    });
 }
 
 - (void)windowDidChangeOcclusionState:(NSNotification* )notification
@@ -323,7 +339,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
 - (void)imeStatusChangeNotified:(NSNotification *)notification
 {
-    _glfwInputIMEStatus(window);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputIMEStatus(window);
+    });
 }
 
 @end
@@ -332,6 +350,102 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 //------------------------------------------------------------------------
 // Content view class for the GLFW window
 //------------------------------------------------------------------------
+
+// Extract NSEvent data on AppKit's thread before queuing it.
+static void postMouseClick(_GLFWwindow* window, int button, int action, int mods)
+{
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputMouseClick(window, button, action, mods);
+    });
+}
+
+static void postKey(_GLFWwindow* window, int key, int scancode, int action, int mods)
+{
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputKey(window, key, scancode, action, mods);
+    });
+}
+
+// Convert an immutable snapshot on the same thread as the preedit callback.
+static void inputPreedit(_GLFWwindow* window, NSAttributedString* markedText,
+                         NSRange selectedRange)
+{
+    NSString* markedTextString = markedText.string;
+
+    NSUInteger textLen = [markedTextString length];
+    _GLFWpreedit* preedit = &window->preedit;
+    int textBufferCount = preedit->textBufferCount;
+    while (textBufferCount < textLen + 1)
+        textBufferCount = textBufferCount == 0 ? 1 : textBufferCount * 2;
+    if (textBufferCount != preedit->textBufferCount)
+    {
+        unsigned int* preeditText = _glfw_realloc(preedit->text,
+                                                  sizeof(unsigned int) * textBufferCount);
+        if (preeditText == NULL)
+            return;
+        preedit->text = preeditText;
+        preedit->textBufferCount = textBufferCount;
+    }
+
+    if (preedit->blockSizesBufferCount < textBufferCount)
+    {
+        int* blocks = _glfw_realloc(preedit->blockSizes, sizeof(int) * textBufferCount);
+        if (!blocks)
+            return;
+        preedit->blockSizes = blocks;
+        preedit->blockSizesBufferCount = textBufferCount;
+    }
+
+    // NSString handles text data in UTF16 by default, so we have to convert them
+    // to UTF32. Not only the encoding, but also the number of characters and
+    // the position of each block.
+    int currentBlockIndex = 0;
+    int currentBlockLength = 0;
+    int currentBlockLocation = 0;
+    int focusedBlockIndex = 0;
+    NSInteger preeditTextLength = 0;
+    NSRange range = NSMakeRange(0, textLen);
+    while (range.length)
+    {
+        uint32_t codepoint = 0;
+        NSRange currentBlockRange;
+        [markedText attributesAtIndex:range.location
+                       effectiveRange:&currentBlockRange];
+
+        if (currentBlockLocation != currentBlockRange.location)
+        {
+            currentBlockLocation = currentBlockRange.location;
+            preedit->blockSizes[currentBlockIndex++] = currentBlockLength;
+            currentBlockLength = 0;
+            if (selectedRange.location == currentBlockRange.location)
+                focusedBlockIndex = currentBlockIndex;
+        }
+
+        if ([markedTextString getBytes:&codepoint
+                             maxLength:sizeof(codepoint)
+                            usedLength:NULL
+                              encoding:NSUTF32StringEncoding
+                               options:0
+                                 range:range
+                        remainingRange:&range])
+        {
+            if (codepoint >= 0xf700 && codepoint <= 0xf7ff)
+                continue;
+
+            preedit->text[preeditTextLength++] = codepoint;
+            currentBlockLength++;
+        }
+    }
+    preedit->blockSizes[currentBlockIndex] = currentBlockLength;
+    preedit->blockSizesCount = 1 + currentBlockIndex;
+    preedit->textCount = preeditTextLength;
+    preedit->text[preeditTextLength] = 0;
+    preedit->focusedBlockIndex = focusedBlockIndex;
+    // The caret is always at the last of preedit in macOS.
+    preedit->caretIndex = preeditTextLength;
+
+    _glfwInputPreedit(window);
+}
 
 @interface GLFWContentView : NSView <NSTextInputClient>
 {
@@ -391,10 +505,11 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
 - (void)updateLayer
 {
-    if (window->context.source == GLFW_NATIVE_CONTEXT_API)
-        [window->context.nsgl.object update];
+    [window->context.nsgl.object update];
 
-    _glfwInputWindowDamage(window);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputWindowDamage(window);
+    });
 }
 
 - (void)cursorUpdate:(NSEvent *)event
@@ -409,10 +524,8 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
 - (void)mouseDown:(NSEvent *)event
 {
-    _glfwInputMouseClick(window,
-                         GLFW_MOUSE_BUTTON_LEFT,
-                         GLFW_PRESS,
-                         translateFlags([event modifierFlags]));
+    postMouseClick(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS,
+                   translateFlags([event modifierFlags]));
 }
 
 - (void)mouseDragged:(NSEvent *)event
@@ -422,22 +535,28 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
 - (void)mouseUp:(NSEvent *)event
 {
-    _glfwInputMouseClick(window,
-                         GLFW_MOUSE_BUTTON_LEFT,
-                         GLFW_RELEASE,
-                         translateFlags([event modifierFlags]));
+    postMouseClick(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE,
+                   translateFlags([event modifierFlags]));
 }
 
 - (void)mouseMoved:(NSEvent *)event
 {
-    if (window->cursorMode == GLFW_CURSOR_DISABLED)
+    // A callback earlier in this batch can switch coordinate systems,
+    // even switching back before this movement is delivered.
+    const uint64_t generation = window->ns.cursorModeGeneration;
+    if (window->ns.cursorMode == GLFW_CURSOR_DISABLED)
     {
         const double dx = [event deltaX] - window->ns.cursorWarpDeltaX;
         const double dy = [event deltaY] - window->ns.cursorWarpDeltaY;
 
-        _glfwInputCursorPos(window,
-                            window->virtualCursorPosX + dx,
-                            window->virtualCursorPosY + dy);
+        _glfwPostEventCocoa(window, ^{
+            if (generation != window->ns.cursorModeGeneration)
+                return;
+
+            _glfwInputCursorPos(window,
+                                window->virtualCursorPosX + dx,
+                                window->virtualCursorPosY + dy);
+        });
     }
     else
     {
@@ -445,7 +564,10 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
         // NOTE: The returned location uses base 0,1 not 0,0
         const NSPoint pos = [event locationInWindow];
 
-        _glfwInputCursorPos(window, pos.x, contentRect.size.height - pos.y);
+        _glfwPostEventCocoa(window, ^{
+            if (generation == window->ns.cursorModeGeneration)
+                _glfwInputCursorPos(window, pos.x, contentRect.size.height - pos.y);
+        });
     }
 
     window->ns.cursorWarpDeltaX = 0;
@@ -454,10 +576,8 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
 - (void)rightMouseDown:(NSEvent *)event
 {
-    _glfwInputMouseClick(window,
-                         GLFW_MOUSE_BUTTON_RIGHT,
-                         GLFW_PRESS,
-                         translateFlags([event modifierFlags]));
+    postMouseClick(window, GLFW_MOUSE_BUTTON_RIGHT, GLFW_PRESS,
+                   translateFlags([event modifierFlags]));
 }
 
 - (void)rightMouseDragged:(NSEvent *)event
@@ -467,18 +587,14 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
 - (void)rightMouseUp:(NSEvent *)event
 {
-    _glfwInputMouseClick(window,
-                         GLFW_MOUSE_BUTTON_RIGHT,
-                         GLFW_RELEASE,
-                         translateFlags([event modifierFlags]));
+    postMouseClick(window, GLFW_MOUSE_BUTTON_RIGHT, GLFW_RELEASE,
+                   translateFlags([event modifierFlags]));
 }
 
 - (void)otherMouseDown:(NSEvent *)event
 {
-    _glfwInputMouseClick(window,
-                         (int) [event buttonNumber],
-                         GLFW_PRESS,
-                         translateFlags([event modifierFlags]));
+    postMouseClick(window, (int) [event buttonNumber], GLFW_PRESS,
+                   translateFlags([event modifierFlags]));
 }
 
 - (void)otherMouseDragged:(NSEvent *)event
@@ -488,26 +604,28 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
 - (void)otherMouseUp:(NSEvent *)event
 {
-    _glfwInputMouseClick(window,
-                         (int) [event buttonNumber],
-                         GLFW_RELEASE,
-                         translateFlags([event modifierFlags]));
+    postMouseClick(window, (int) [event buttonNumber], GLFW_RELEASE,
+                   translateFlags([event modifierFlags]));
 }
 
 - (void)mouseExited:(NSEvent *)event
 {
-    if (window->cursorMode == GLFW_CURSOR_HIDDEN)
+    if (window->ns.cursorMode == GLFW_CURSOR_HIDDEN)
         showCursor(window);
 
-    _glfwInputCursorEnter(window, GLFW_FALSE);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputCursorEnter(window, GLFW_FALSE);
+    });
 }
 
 - (void)mouseEntered:(NSEvent *)event
 {
-    if (window->cursorMode == GLFW_CURSOR_HIDDEN)
+    if (window->ns.cursorMode == GLFW_CURSOR_HIDDEN)
         hideCursor(window);
 
-    _glfwInputCursorEnter(window, GLFW_TRUE);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputCursorEnter(window, GLFW_TRUE);
+    });
 }
 
 - (void)viewDidChangeBackingProperties
@@ -524,7 +642,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
         window->ns.xscale = xscale;
         window->ns.yscale = yscale;
-        _glfwInputWindowContentScale(window, xscale, yscale);
+        _glfwPostEventCocoa(window, ^{
+            _glfwInputWindowContentScale(window, xscale, yscale);
+        });
     }
 
     if (fbRect.size.width != window->ns.fbWidth ||
@@ -532,13 +652,17 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     {
         window->ns.fbWidth  = fbRect.size.width;
         window->ns.fbHeight = fbRect.size.height;
-        _glfwInputFramebufferSize(window, fbRect.size.width, fbRect.size.height);
+        _glfwPostEventCocoa(window, ^{
+            _glfwInputFramebufferSize(window, fbRect.size.width, fbRect.size.height);
+        });
     }
 }
 
 - (void)drawRect:(NSRect)rect
 {
-    _glfwInputWindowDamage(window);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputWindowDamage(window);
+    });
 }
 
 - (void)updateTrackingAreas
@@ -571,9 +695,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     const int mods = translateFlags([event modifierFlags]);
 
     if (![self hasMarkedText])
-        _glfwInputKey(window, key, [event keyCode], GLFW_PRESS, mods);
+        postKey(window, key, [event keyCode], GLFW_PRESS, mods);
 
-    if (!window->textInputFocusInitialized || window->textInputFocus)
+    if (window->ns.textInputFocus)
         [self interpretKeyEvents:@[event]];
     else
     {
@@ -585,31 +709,25 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 
 - (void)flagsChanged:(NSEvent *)event
 {
-    int action;
+    const int scancode = [event keyCode];
     const unsigned int modifierFlags =
         [event modifierFlags] & NSEventModifierFlagDeviceIndependentFlagsMask;
     const int key = translateKey([event keyCode]);
     const int mods = translateFlags(modifierFlags);
     const NSUInteger keyFlag = translateKeyToModifierFlag(key);
 
-    if (keyFlag & modifierFlags)
-    {
-        if (window->keys[key] == GLFW_PRESS)
-            action = GLFW_RELEASE;
-        else
-            action = GLFW_PRESS;
-    }
-    else
-        action = GLFW_RELEASE;
-
-    _glfwInputKey(window, key, [event keyCode], action, mods);
+    _glfwPostEventCocoa(window, ^{
+        const int action = (keyFlag & modifierFlags) && window->keys[key] != GLFW_PRESS
+                         ? GLFW_PRESS : GLFW_RELEASE;
+        _glfwInputKey(window, key, scancode, action, mods);
+    });
 }
 
 - (void)keyUp:(NSEvent *)event
 {
     const int key = translateKey([event keyCode]);
     const int mods = translateFlags([event modifierFlags]);
-    _glfwInputKey(window, key, [event keyCode], GLFW_RELEASE, mods);
+    postKey(window, key, [event keyCode], GLFW_RELEASE, mods);
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event
@@ -623,7 +741,7 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     {
         if (key == GLFW_KEY_TAB || key == GLFW_KEY_ESCAPE)
         {
-            _glfwInputKey(window, key, [event keyCode], GLFW_PRESS, mods);
+            postKey(window, key, [event keyCode], GLFW_PRESS, mods);
             return YES;
         }
     }
@@ -632,7 +750,7 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     {
         if (key == GLFW_KEY_PERIOD)
         {
-            _glfwInputKey(window, key, [event keyCode], GLFW_PRESS, mods);
+            postKey(window, key, [event keyCode], GLFW_PRESS, mods);
             return YES;
         }
     }
@@ -652,7 +770,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     }
 
     if (fabs(deltaX) > 0.0 || fabs(deltaY) > 0.0)
-        _glfwInputScroll(window, deltaX, deltaY);
+        _glfwPostEventCocoa(window, ^{
+            _glfwInputScroll(window, deltaX, deltaY);
+        });
 }
 
 - (NSDragOperation)draggingEntered:(id <NSDraggingInfo>)sender
@@ -667,7 +787,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     const NSRect contentRect = [window->ns.view frame];
     // NOTE: The returned location uses base 0,1 not 0,0
     const NSPoint pos = [sender draggingLocation];
-    _glfwInputCursorPos(window, pos.x, contentRect.size.height - pos.y);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputCursorPos(window, pos.x, contentRect.size.height - pos.y);
+    });
 
     NSPasteboard* pasteboard = [sender draggingPasteboard];
     NSDictionary* options = @{NSPasteboardURLReadingFileURLsOnlyKey:@YES};
@@ -676,16 +798,17 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     const NSUInteger count = [urls count];
     if (count)
     {
-        char** paths = _glfw_calloc(count, sizeof(char*));
+        _glfwPostEventCocoa(window, ^{
+            const char** paths = _glfw_calloc(count, sizeof(char*));
+            if (!paths)
+                return;
 
-        for (NSUInteger i = 0;  i < count;  i++)
-            paths[i] = _glfw_strdup([urls[i] fileSystemRepresentation]);
+            for (NSUInteger i = 0;  i < count;  i++)
+                paths[i] = [urls[i] fileSystemRepresentation];
 
-        _glfwInputDrop(window, (int) count, (const char**) paths);
-
-        for (NSUInteger i = 0;  i < count;  i++)
-            _glfw_free(paths[i]);
-        _glfw_free(paths);
+            _glfwInputDrop(window, (int) count, paths);
+            _glfw_free(paths);
+        });
     }
 
     return YES;
@@ -719,94 +842,23 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     else
         markedText = [[NSMutableAttributedString alloc] initWithString:string];
 
-    NSString* markedTextString = markedText.string;
-
-    NSUInteger textLen = [markedTextString length];
-    _GLFWpreedit* preedit = &window->preedit;
-    int textBufferCount = preedit->textBufferCount;
-    while (textBufferCount < textLen + 1)
-        textBufferCount = textBufferCount == 0 ? 1 : textBufferCount * 2;
-    if (textBufferCount != preedit->textBufferCount)
-    {
-        unsigned int* preeditText = _glfw_realloc(preedit->text,
-                                                  sizeof(unsigned int) * textBufferCount);
-        if (preeditText == NULL)
-            return;
-        preedit->text = preeditText;
-        preedit->textBufferCount = textBufferCount;
-    }
-
-    // NSString handles text data in UTF16 by default, so we have to convert them
-    // to UTF32. Not only the encoding, but also the number of characters and
-    // the position of each block.
-    int currentBlockIndex = 0;
-    int currentBlockLength = 0;
-    int currentBlockLocation = 0;
-    int focusedBlockIndex = 0;
-    NSInteger preeditTextLength = 0;
-    NSRange range = NSMakeRange(0, textLen);
-    while (range.length)
-    {
-        uint32_t codepoint = 0;
-        NSRange currentBlockRange;
-        [markedText attributesAtIndex:range.location
-                       effectiveRange:&currentBlockRange];
-
-        if (preedit->blockSizesBufferCount < 1 + currentBlockIndex)
-        {
-            int blockBufferCount = (preedit->blockSizesBufferCount == 0)
-                ? 1 : preedit->blockSizesBufferCount * 2;
-            int* blocks = _glfw_realloc(preedit->blockSizes,
-                                        sizeof(int) * blockBufferCount);
-            if (blocks == NULL)
-                return;
-            preedit->blockSizes = blocks;
-            preedit->blockSizesBufferCount = blockBufferCount;
-        }
-
-        if (currentBlockLocation != currentBlockRange.location)
-        {
-            currentBlockLocation = currentBlockRange.location;
-            preedit->blockSizes[currentBlockIndex++] = currentBlockLength;
-            currentBlockLength = 0;
-            if (selectedRange.location == currentBlockRange.location)
-                focusedBlockIndex = currentBlockIndex;
-        }
-
-        if ([markedTextString getBytes:&codepoint
-                             maxLength:sizeof(codepoint)
-                            usedLength:NULL
-                              encoding:NSUTF32StringEncoding
-                               options:0
-                                 range:range
-                        remainingRange:&range])
-        {
-            if (codepoint >= 0xf700 && codepoint <= 0xf7ff)
-                continue;
-
-            preedit->text[preeditTextLength++] = codepoint;
-            currentBlockLength++;
-        }
-    }
-    preedit->blockSizes[currentBlockIndex] = currentBlockLength;
-    preedit->blockSizesCount = 1 + currentBlockIndex;
-    preedit->textCount = preeditTextLength;
-    preedit->text[preeditTextLength] = 0;
-    preedit->focusedBlockIndex = focusedBlockIndex;
-    // The caret is always at the last of preedit in macOS.
-    preedit->caretIndex = preeditTextLength;
-
-    _glfwInputPreedit(window);
+    NSAttributedString* snapshot = [markedText copy];
+    _glfwPostEventCocoa(window, ^{
+        inputPreedit(window, snapshot, selectedRange);
+    });
+    [snapshot release];
 }
 
 - (void)unmarkText
 {
     [[markedText mutableString] setString:@""];
-    window->preedit.blockSizesCount = 0;
-    window->preedit.textCount = 0;
-    window->preedit.focusedBlockIndex = 0;
-    window->preedit.caretIndex = 0;
-    _glfwInputPreedit(window);
+    _glfwPostEventCocoa(window, ^{
+        window->preedit.blockSizesCount = 0;
+        window->preedit.textCount = 0;
+        window->preedit.focusedBlockIndex = 0;
+        window->preedit.caretIndex = 0;
+        _glfwInputPreedit(window);
+    });
 }
 
 - (NSArray*)validAttributesForMarkedText
@@ -828,10 +880,10 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 - (NSRect)firstRectForCharacterRange:(NSRange)range
                          actualRange:(NSRangePointer)actualRange
 {
-    int x = window->preedit.cursorPosX;
-    int y = window->preedit.cursorPosY;
-    int w = window->preedit.cursorWidth;
-    int h = window->preedit.cursorHeight;
+    int x = window->ns.preeditRect.origin.x;
+    int y = window->ns.preeditRect.origin.y;
+    int w = window->ns.preeditRect.size.width;
+    int h = window->ns.preeditRect.size.height;
 
     const NSRect frame =
         [window->ns.object contentRectForFrameRect:[window->ns.object frame]];
@@ -871,7 +923,9 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
             if (codepoint >= 0xf700 && codepoint <= 0xf7ff)
                 continue;
 
-            _glfwInputChar(window, codepoint, mods, plain);
+            _glfwPostEventCocoa(window, ^{
+                _glfwInputChar(window, codepoint, mods, plain);
+            });
         }
     }
 
@@ -1061,17 +1115,54 @@ float _glfwTransformYCocoa(float y)
 //////                       GLFW platform API                      //////
 //////////////////////////////////////////////////////////////////////////
 
-GLFWbool _glfwCreateWindowCocoa(_GLFWwindow* window,
-                                const _GLFWwndconfig* wndconfig,
-                                const _GLFWctxconfig* ctxconfig,
-                                const _GLFWfbconfig* fbconfig)
+static GLFWbool createMetalLayer(_GLFWwindow* window)
 {
-    @autoreleasepool {
+    _GLFW_COCOA_RETURN(createMetalLayer(window));
+
+    if (window->ns.layer)
+        return GLFW_TRUE;
+
+    // Keep the layer alive for the renderer even if the view replaces it.
+    window->ns.layer = [[CAMetalLayer alloc] init];
+    if (!window->ns.layer)
+    {
+        _glfwInputError(GLFW_PLATFORM_ERROR,
+                        "Cocoa: Failed to create layer for view");
+        return GLFW_FALSE;
+    }
+
+    if (window->ns.scaleFramebuffer)
+        [window->ns.layer setContentsScale:[window->ns.object backingScaleFactor]];
+
+    [window->ns.view setLayer:window->ns.layer];
+    [window->ns.view setWantsLayer:YES];
+
+    return GLFW_TRUE;
+}
+
+static GLFWbool createWindowAndContext(_GLFWwindow* window,
+                                       const _GLFWwndconfig* wndconfig,
+                                       const _GLFWctxconfig* ctxconfig,
+                                       const _GLFWfbconfig* fbconfig)
+{
+    _GLFW_COCOA_RETURN(createWindowAndContext(window, wndconfig, ctxconfig, fbconfig));
+
+    window->ns.cursorMode = window->cursorMode;
+    window->ns.textInputFocus = GLFW_TRUE;
+    window->ns.videoMode = window->videoMode;
+    _glfwUpdatePreeditCursorRectangleCocoa(window);
 
     if (!createNativeWindow(window, wndconfig, fbconfig))
         return GLFW_FALSE;
 
-    if (ctxconfig->client != GLFW_NO_API)
+    if (ctxconfig->client == GLFW_NO_API)
+    {
+        // A renderer may call glfwCreateWindowSurface while the main thread
+        // waits for it.  Without a host loop, prepare the view now on AppKit.
+        if (!_glfw.ns.eventCondition && !createMetalLayer(window))
+            return GLFW_FALSE;
+    }
+    else
     {
         if (ctxconfig->source == GLFW_NATIVE_CONTEXT_API)
         {
@@ -1085,7 +1176,7 @@ GLFWbool _glfwCreateWindowCocoa(_GLFWwindow* window,
             // EGL implementation on macOS use CALayer* EGLNativeWindowType so we
             // need to get the layer for EGL window surface creation.
             [window->ns.view setWantsLayer:YES];
-            window->ns.layer = [window->ns.view layer];
+            window->ns.layer = [[window->ns.view layer] retain];
 
             if (!_glfwInitEGL())
                 return GLFW_FALSE;
@@ -1099,38 +1190,55 @@ GLFWbool _glfwCreateWindowCocoa(_GLFWwindow* window,
             if (!_glfwCreateContextOSMesa(window, ctxconfig, fbconfig))
                 return GLFW_FALSE;
         }
-
-        if (!_glfwRefreshContextAttribs(window, ctxconfig))
-            return GLFW_FALSE;
     }
 
-    if (wndconfig->mousePassthrough)
-        _glfwSetWindowMousePassthroughCocoa(window, GLFW_TRUE);
+    return GLFW_TRUE;
+}
 
-    if (window->monitor)
-    {
-        _glfwShowWindowCocoa(window);
-        _glfwFocusWindowCocoa(window);
-        acquireMonitor(window);
+GLFWbool _glfwCreateWindowCocoa(_GLFWwindow* window,
+                                const _GLFWwndconfig* wndconfig,
+                                const _GLFWctxconfig* ctxconfig,
+                                const _GLFWfbconfig* fbconfig)
+{
+    @autoreleasepool {
 
-        if (wndconfig->centerCursor)
-            _glfwCenterCursorInContentArea(window);
-    }
-    else
-    {
-        if (wndconfig->visible)
+    if (!createWindowAndContext(window, wndconfig, ctxconfig, fbconfig))
+        return GLFW_FALSE;
+
+    // Refreshing makes the new context current temporarily.  Do this on
+    // the caller so AppKit never takes over the rendering thread's context.
+    if (ctxconfig->client != GLFW_NO_API && !_glfwRefreshContextAttribs(window, ctxconfig))
+        return GLFW_FALSE;
+
+    _glfwDispatchCocoa(^{
+        if (wndconfig->mousePassthrough)
+            _glfwSetWindowMousePassthroughCocoa(window, GLFW_TRUE);
+
+        if (window->monitor)
         {
             _glfwShowWindowCocoa(window);
-            if (wndconfig->focused)
-                _glfwFocusWindowCocoa(window);
-        }
-    }
+            _glfwFocusWindowCocoa(window);
+            acquireMonitor(window);
 
-    [[NSNotificationCenter defaultCenter]
-        addObserver:window->ns.delegate
-           selector:@selector(imeStatusChangeNotified:)
-               name:NSTextInputContextKeyboardSelectionDidChangeNotification
-             object:nil];
+            if (wndconfig->centerCursor)
+                _glfwCenterCursorInContentArea(window);
+        }
+        else
+        {
+            if (wndconfig->visible)
+            {
+                _glfwShowWindowCocoa(window);
+                if (wndconfig->focused)
+                    _glfwFocusWindowCocoa(window);
+            }
+        }
+
+        [[NSNotificationCenter defaultCenter]
+            addObserver:window->ns.delegate
+               selector:@selector(imeStatusChangeNotified:)
+                   name:NSTextInputContextKeyboardSelectionDidChangeNotification
+                 object:nil];
+    });
 
     return GLFW_TRUE;
 
@@ -1139,12 +1247,15 @@ GLFWbool _glfwCreateWindowCocoa(_GLFWwindow* window,
 
 void _glfwDestroyWindowCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_MAIN(_glfwDestroyWindowCocoa(window));
+
     @autoreleasepool {
 
     if (_glfw.ns.disabledCursorWindow == window)
         _glfw.ns.disabledCursorWindow = NULL;
 
-    [[NSNotificationCenter defaultCenter] removeObserver:window->ns.delegate];
+    if (window->ns.delegate)
+        [[NSNotificationCenter defaultCenter] removeObserver:window->ns.delegate];
 
     [window->ns.object orderOut:nil];
 
@@ -1158,20 +1269,27 @@ void _glfwDestroyWindowCocoa(_GLFWwindow* window)
     [window->ns.delegate release];
     window->ns.delegate = nil;
 
+    [window->ns.object setContentView:nil];
     [window->ns.view release];
     window->ns.view = nil;
+    [window->ns.layer release];
+    window->ns.layer = nil;
 
     [window->ns.object close];
     window->ns.object = nil;
 
-    // HACK: Allow Cocoa to catch up before returning
-    _glfwPollEventsCocoa();
+    if (_glfw.ns.eventCondition)
+        _glfwDiscardEventsCocoa(window);
+    else
+        _glfwPollEventsCocoa();
 
     } // autoreleasepool
 }
 
 void _glfwSetWindowTitleCocoa(_GLFWwindow* window, const char* title)
 {
+    _GLFW_COCOA_MAIN(_glfwSetWindowTitleCocoa(window, title));
+
     @autoreleasepool {
     NSString* string = @(title);
     [window->ns.object setTitle:string];
@@ -1190,6 +1308,8 @@ void _glfwSetWindowIconCocoa(_GLFWwindow* window,
 
 void _glfwGetWindowPosCocoa(_GLFWwindow* window, int* xpos, int* ypos)
 {
+    _GLFW_COCOA_MAIN(_glfwGetWindowPosCocoa(window, xpos, ypos));
+
     @autoreleasepool {
 
     const NSRect contentRect =
@@ -1205,6 +1325,8 @@ void _glfwGetWindowPosCocoa(_GLFWwindow* window, int* xpos, int* ypos)
 
 void _glfwSetWindowPosCocoa(_GLFWwindow* window, int x, int y)
 {
+    _GLFW_COCOA_MAIN(_glfwSetWindowPosCocoa(window, x, y));
+
     @autoreleasepool {
 
     const NSRect contentRect = [window->ns.view frame];
@@ -1217,6 +1339,8 @@ void _glfwSetWindowPosCocoa(_GLFWwindow* window, int x, int y)
 
 void _glfwGetWindowSizeCocoa(_GLFWwindow* window, int* width, int* height)
 {
+    _GLFW_COCOA_MAIN(_glfwGetWindowSizeCocoa(window, width, height));
+
     @autoreleasepool {
 
     const NSRect contentRect = [window->ns.view frame];
@@ -1231,8 +1355,11 @@ void _glfwGetWindowSizeCocoa(_GLFWwindow* window, int* width, int* height)
 
 void _glfwSetWindowSizeCocoa(_GLFWwindow* window, int width, int height)
 {
+    _GLFW_COCOA_MAIN(_glfwSetWindowSizeCocoa(window, width, height));
+
     @autoreleasepool {
 
+    window->ns.videoMode = window->videoMode;
     if (window->monitor)
     {
         if (window->monitor->window == window)
@@ -1255,6 +1382,9 @@ void _glfwSetWindowSizeLimitsCocoa(_GLFWwindow* window,
                                    int minwidth, int minheight,
                                    int maxwidth, int maxheight)
 {
+    _GLFW_COCOA_MAIN(
+        _glfwSetWindowSizeLimitsCocoa(window, minwidth, minheight, maxwidth, maxheight));
+
     @autoreleasepool {
 
     if (minwidth == GLFW_DONT_CARE || minheight == GLFW_DONT_CARE)
@@ -1272,6 +1402,8 @@ void _glfwSetWindowSizeLimitsCocoa(_GLFWwindow* window,
 
 void _glfwSetWindowAspectRatioCocoa(_GLFWwindow* window, int numer, int denom)
 {
+    _GLFW_COCOA_MAIN(_glfwSetWindowAspectRatioCocoa(window, numer, denom));
+
     @autoreleasepool {
     if (numer == GLFW_DONT_CARE || denom == GLFW_DONT_CARE)
         [window->ns.object setResizeIncrements:NSMakeSize(1.0, 1.0)];
@@ -1282,6 +1414,8 @@ void _glfwSetWindowAspectRatioCocoa(_GLFWwindow* window, int numer, int denom)
 
 void _glfwGetFramebufferSizeCocoa(_GLFWwindow* window, int* width, int* height)
 {
+    _GLFW_COCOA_MAIN(_glfwGetFramebufferSizeCocoa(window, width, height));
+
     @autoreleasepool {
 
     const NSRect contentRect = [window->ns.view frame];
@@ -1299,6 +1433,8 @@ void _glfwGetWindowFrameSizeCocoa(_GLFWwindow* window,
                                   int* left, int* top,
                                   int* right, int* bottom)
 {
+    _GLFW_COCOA_MAIN(_glfwGetWindowFrameSizeCocoa(window, left, top, right, bottom));
+
     @autoreleasepool {
 
     const NSRect contentRect = [window->ns.view frame];
@@ -1321,6 +1457,8 @@ void _glfwGetWindowFrameSizeCocoa(_GLFWwindow* window,
 void _glfwGetWindowContentScaleCocoa(_GLFWwindow* window,
                                      float* xscale, float* yscale)
 {
+    _GLFW_COCOA_MAIN(_glfwGetWindowContentScaleCocoa(window, xscale, yscale));
+
     @autoreleasepool {
 
     const NSRect points = [window->ns.view frame];
@@ -1336,6 +1474,8 @@ void _glfwGetWindowContentScaleCocoa(_GLFWwindow* window,
 
 void _glfwIconifyWindowCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_MAIN(_glfwIconifyWindowCocoa(window));
+
     @autoreleasepool {
     [window->ns.object miniaturize:nil];
     } // autoreleasepool
@@ -1343,6 +1483,8 @@ void _glfwIconifyWindowCocoa(_GLFWwindow* window)
 
 void _glfwRestoreWindowCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_MAIN(_glfwRestoreWindowCocoa(window));
+
     @autoreleasepool {
     if ([window->ns.object isMiniaturized])
         [window->ns.object deminiaturize:nil];
@@ -1353,6 +1495,8 @@ void _glfwRestoreWindowCocoa(_GLFWwindow* window)
 
 void _glfwMaximizeWindowCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_MAIN(_glfwMaximizeWindowCocoa(window));
+
     @autoreleasepool {
     if (![window->ns.object isZoomed])
         [window->ns.object zoom:nil];
@@ -1361,6 +1505,8 @@ void _glfwMaximizeWindowCocoa(_GLFWwindow* window)
 
 void _glfwShowWindowCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_MAIN(_glfwShowWindowCocoa(window));
+
     @autoreleasepool {
     [window->ns.object orderFront:nil];
     } // autoreleasepool
@@ -1368,6 +1514,8 @@ void _glfwShowWindowCocoa(_GLFWwindow* window)
 
 void _glfwHideWindowCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_MAIN(_glfwHideWindowCocoa(window));
+
     @autoreleasepool {
     [window->ns.object orderOut:nil];
     } // autoreleasepool
@@ -1375,6 +1523,8 @@ void _glfwHideWindowCocoa(_GLFWwindow* window)
 
 void _glfwRequestWindowAttentionCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_MAIN(_glfwRequestWindowAttentionCocoa(window));
+
     @autoreleasepool {
     [NSApp requestUserAttention:NSInformationalRequest];
     } // autoreleasepool
@@ -1382,6 +1532,8 @@ void _glfwRequestWindowAttentionCocoa(_GLFWwindow* window)
 
 void _glfwFocusWindowCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_MAIN(_glfwFocusWindowCocoa(window));
+
     @autoreleasepool {
     // Make us the active application
     // HACK: This is here to prevent applications using only hidden windows from
@@ -1398,8 +1550,12 @@ void _glfwSetWindowMonitorCocoa(_GLFWwindow* window,
                                 int width, int height,
                                 int refreshRate)
 {
+    _GLFW_COCOA_MAIN(
+        _glfwSetWindowMonitorCocoa(window, monitor, xpos, ypos, width, height, refreshRate));
+
     @autoreleasepool {
 
+    window->ns.videoMode = window->videoMode;
     if (window->monitor == monitor)
     {
         if (monitor)
@@ -1429,7 +1585,8 @@ void _glfwSetWindowMonitorCocoa(_GLFWwindow* window,
 
     // HACK: Allow the state cached in Cocoa to catch up to reality
     // TODO: Solve this in a less terrible way
-    _glfwPollEventsCocoa();
+    if (!_glfw.ns.eventCondition)
+        _glfwPollEventsCocoa();
 
     NSUInteger styleMask = [window->ns.object styleMask];
 
@@ -1530,6 +1687,8 @@ void _glfwSetWindowMonitorCocoa(_GLFWwindow* window,
 
 GLFWbool _glfwWindowFocusedCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_RETURN(_glfwWindowFocusedCocoa(window));
+
     @autoreleasepool {
     return [window->ns.object isKeyWindow];
     } // autoreleasepool
@@ -1537,6 +1696,8 @@ GLFWbool _glfwWindowFocusedCocoa(_GLFWwindow* window)
 
 GLFWbool _glfwWindowIconifiedCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_RETURN(_glfwWindowIconifiedCocoa(window));
+
     @autoreleasepool {
     return [window->ns.object isMiniaturized];
     } // autoreleasepool
@@ -1544,6 +1705,8 @@ GLFWbool _glfwWindowIconifiedCocoa(_GLFWwindow* window)
 
 GLFWbool _glfwWindowVisibleCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_RETURN(_glfwWindowVisibleCocoa(window));
+
     @autoreleasepool {
     return [window->ns.object isVisible];
     } // autoreleasepool
@@ -1551,6 +1714,8 @@ GLFWbool _glfwWindowVisibleCocoa(_GLFWwindow* window)
 
 GLFWbool _glfwWindowMaximizedCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_RETURN(_glfwWindowMaximizedCocoa(window));
+
     @autoreleasepool {
 
     if (window->resizable)
@@ -1563,6 +1728,8 @@ GLFWbool _glfwWindowMaximizedCocoa(_GLFWwindow* window)
 
 GLFWbool _glfwWindowHoveredCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_RETURN(_glfwWindowHoveredCocoa(window));
+
     @autoreleasepool {
 
     const NSPoint point = [NSEvent mouseLocation];
@@ -1581,6 +1748,8 @@ GLFWbool _glfwWindowHoveredCocoa(_GLFWwindow* window)
 
 GLFWbool _glfwFramebufferTransparentCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_RETURN(_glfwFramebufferTransparentCocoa(window));
+
     @autoreleasepool {
     return ![window->ns.object isOpaque] && ![window->ns.view isOpaque];
     } // autoreleasepool
@@ -1588,6 +1757,8 @@ GLFWbool _glfwFramebufferTransparentCocoa(_GLFWwindow* window)
 
 void _glfwSetWindowResizableCocoa(_GLFWwindow* window, GLFWbool enabled)
 {
+    _GLFW_COCOA_MAIN(_glfwSetWindowResizableCocoa(window, enabled));
+
     @autoreleasepool {
 
     const NSUInteger styleMask = [window->ns.object styleMask];
@@ -1612,6 +1783,8 @@ void _glfwSetWindowResizableCocoa(_GLFWwindow* window, GLFWbool enabled)
 
 void _glfwSetWindowDecoratedCocoa(_GLFWwindow* window, GLFWbool enabled)
 {
+    _GLFW_COCOA_MAIN(_glfwSetWindowDecoratedCocoa(window, enabled));
+
     @autoreleasepool {
 
     NSUInteger styleMask = [window->ns.object styleMask];
@@ -1634,6 +1807,8 @@ void _glfwSetWindowDecoratedCocoa(_GLFWwindow* window, GLFWbool enabled)
 
 void _glfwSetWindowFloatingCocoa(_GLFWwindow* window, GLFWbool enabled)
 {
+    _GLFW_COCOA_MAIN(_glfwSetWindowFloatingCocoa(window, enabled));
+
     @autoreleasepool {
     if (enabled)
         [window->ns.object setLevel:NSFloatingWindowLevel];
@@ -1644,6 +1819,8 @@ void _glfwSetWindowFloatingCocoa(_GLFWwindow* window, GLFWbool enabled)
 
 void _glfwSetWindowMousePassthroughCocoa(_GLFWwindow* window, GLFWbool enabled)
 {
+    _GLFW_COCOA_MAIN(_glfwSetWindowMousePassthroughCocoa(window, enabled));
+
     @autoreleasepool {
     [window->ns.object setIgnoresMouseEvents:enabled];
     }
@@ -1651,6 +1828,8 @@ void _glfwSetWindowMousePassthroughCocoa(_GLFWwindow* window, GLFWbool enabled)
 
 float _glfwGetWindowOpacityCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_RETURN(_glfwGetWindowOpacityCocoa(window));
+
     @autoreleasepool {
     return (float) [window->ns.object alphaValue];
     } // autoreleasepool
@@ -1658,6 +1837,8 @@ float _glfwGetWindowOpacityCocoa(_GLFWwindow* window)
 
 void _glfwSetWindowOpacityCocoa(_GLFWwindow* window, float opacity)
 {
+    _GLFW_COCOA_MAIN(_glfwSetWindowOpacityCocoa(window, opacity));
+
     @autoreleasepool {
     [window->ns.object setAlphaValue:opacity];
     } // autoreleasepool
@@ -1676,6 +1857,12 @@ GLFWbool _glfwRawMouseMotionSupportedCocoa(void)
 
 void _glfwPollEventsCocoa(void)
 {
+    if (_glfw.ns.eventCondition)
+    {
+        _glfwProcessEventsCocoa(0.0);
+        return;
+    }
+
     @autoreleasepool {
 
     for (;;)
@@ -1695,6 +1882,12 @@ void _glfwPollEventsCocoa(void)
 
 void _glfwWaitEventsCocoa(void)
 {
+    if (_glfw.ns.eventCondition)
+    {
+        _glfwProcessEventsCocoa(-1.0);
+        return;
+    }
+
     @autoreleasepool {
 
     // I wanted to pass NO to dequeue:, and rely on PollEvents to
@@ -1713,6 +1906,12 @@ void _glfwWaitEventsCocoa(void)
 
 void _glfwWaitEventsTimeoutCocoa(double timeout)
 {
+    if (_glfw.ns.eventCondition)
+    {
+        _glfwProcessEventsCocoa(timeout);
+        return;
+    }
+
     @autoreleasepool {
 
     NSDate* date = [NSDate dateWithTimeIntervalSinceNow:timeout];
@@ -1730,6 +1929,12 @@ void _glfwWaitEventsTimeoutCocoa(double timeout)
 
 void _glfwPostEmptyEventCocoa(void)
 {
+    if (_glfw.ns.eventCondition)
+    {
+        _glfwWakeCocoa();
+        return;
+    }
+
     @autoreleasepool {
 
     NSEvent* event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
@@ -1748,6 +1953,8 @@ void _glfwPostEmptyEventCocoa(void)
 
 void _glfwGetCursorPosCocoa(_GLFWwindow* window, double* xpos, double* ypos)
 {
+    _GLFW_COCOA_MAIN(_glfwGetCursorPosCocoa(window, xpos, ypos));
+
     @autoreleasepool {
 
     const NSRect contentRect = [window->ns.view frame];
@@ -1764,6 +1971,8 @@ void _glfwGetCursorPosCocoa(_GLFWwindow* window, double* xpos, double* ypos)
 
 void _glfwSetCursorPosCocoa(_GLFWwindow* window, double x, double y)
 {
+    _GLFW_COCOA_MAIN(_glfwSetCursorPosCocoa(window, x, y));
+
     @autoreleasepool {
 
     updateCursorImage(window);
@@ -1792,7 +2001,7 @@ void _glfwSetCursorPosCocoa(_GLFWwindow* window, double x, double y)
 
     // HACK: Calling this right after setting the cursor position prevents macOS
     //       from freezing the cursor for a fraction of a second afterwards
-    if (window->cursorMode != GLFW_CURSOR_DISABLED)
+    if (window->ns.cursorMode != GLFW_CURSOR_DISABLED)
         CGAssociateMouseAndMouseCursorPosition(true);
 
     } // autoreleasepool
@@ -1800,8 +2009,15 @@ void _glfwSetCursorPosCocoa(_GLFWwindow* window, double x, double y)
 
 void _glfwSetCursorModeCocoa(_GLFWwindow* window, int mode)
 {
+    _GLFW_COCOA_MAIN(_glfwSetCursorModeCocoa(window, mode));
+
     @autoreleasepool {
 
+    // Only the owner thread changes modes, synchronously on AppKit.
+    if ((window->ns.cursorMode == GLFW_CURSOR_DISABLED) != (mode == GLFW_CURSOR_DISABLED))
+        window->ns.cursorModeGeneration++;
+
+    window->ns.cursorMode = mode;
     if (mode == GLFW_CURSOR_CAPTURED)
     {
         _glfwInputError(GLFW_FEATURE_UNIMPLEMENTED,
@@ -1816,6 +2032,8 @@ void _glfwSetCursorModeCocoa(_GLFWwindow* window, int mode)
 
 const char* _glfwGetScancodeNameCocoa(int scancode)
 {
+    _GLFW_COCOA_RETURN(_glfwGetScancodeNameCocoa(scancode));
+
     @autoreleasepool {
 
     if (scancode < 0 || scancode > 0xff)
@@ -1873,6 +2091,8 @@ GLFWbool _glfwCreateCursorCocoa(_GLFWcursor* cursor,
                                 const GLFWimage* image,
                                 int xhot, int yhot)
 {
+    _GLFW_COCOA_RETURN(_glfwCreateCursorCocoa(cursor, image, xhot, yhot));
+
     @autoreleasepool {
 
     NSImage* native;
@@ -1915,6 +2135,8 @@ GLFWbool _glfwCreateCursorCocoa(_GLFWcursor* cursor,
 
 GLFWbool _glfwCreateStandardCursorCocoa(_GLFWcursor* cursor, int shape)
 {
+    _GLFW_COCOA_RETURN(_glfwCreateStandardCursorCocoa(cursor, shape));
+
     @autoreleasepool {
 
     SEL cursorSelector = NULL;
@@ -1989,6 +2211,8 @@ GLFWbool _glfwCreateStandardCursorCocoa(_GLFWcursor* cursor, int shape)
 
 void _glfwDestroyCursorCocoa(_GLFWcursor* cursor)
 {
+    _GLFW_COCOA_MAIN(_glfwDestroyCursorCocoa(cursor));
+
     @autoreleasepool {
     if (cursor->ns.object)
         [(NSCursor*) cursor->ns.object release];
@@ -1997,7 +2221,10 @@ void _glfwDestroyCursorCocoa(_GLFWcursor* cursor)
 
 void _glfwSetCursorCocoa(_GLFWwindow* window, _GLFWcursor* cursor)
 {
+    _GLFW_COCOA_MAIN(_glfwSetCursorCocoa(window, cursor));
+
     @autoreleasepool {
+    window->ns.cursor = cursor;
     if (cursorInContentArea(window))
         updateCursorImage(window);
     } // autoreleasepool
@@ -2005,6 +2232,8 @@ void _glfwSetCursorCocoa(_GLFWwindow* window, _GLFWcursor* cursor)
 
 void _glfwSetClipboardStringCocoa(const char* string)
 {
+    _GLFW_COCOA_MAIN(_glfwSetClipboardStringCocoa(string));
+
     @autoreleasepool {
     NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
     [pasteboard declareTypes:@[NSPasteboardTypeString] owner:nil];
@@ -2014,6 +2243,8 @@ void _glfwSetClipboardStringCocoa(const char* string)
 
 const char* _glfwGetClipboardStringCocoa(void)
 {
+    _GLFW_COCOA_RETURN(_glfwGetClipboardStringCocoa());
+
     @autoreleasepool {
 
     NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
@@ -2043,15 +2274,21 @@ const char* _glfwGetClipboardStringCocoa(void)
 
 void _glfwUpdatePreeditCursorRectangleCocoa(_GLFWwindow* window)
 {
-    // Do nothing. Instead, implement `firstRectForCharacterRange` callback
-    // to update the position.
+    _GLFW_COCOA_MAIN(_glfwUpdatePreeditCursorRectangleCocoa(window));
+
+    window->ns.preeditRect = CGRectMake(window->preedit.cursorPosX,
+                                        window->preedit.cursorPosY,
+                                        window->preedit.cursorWidth,
+                                        window->preedit.cursorHeight);
 }
 
 void _glfwResetPreeditTextCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_MAIN(_glfwResetPreeditTextCocoa(window));
+
     @autoreleasepool {
 
-    NSTextInputContext* context = [NSTextInputContext currentInputContext];
+    NSTextInputContext* context = [window->ns.view inputContext];
     [context discardMarkedText];
     [window->ns.view unmarkText];
 
@@ -2060,12 +2297,17 @@ void _glfwResetPreeditTextCocoa(_GLFWwindow* window)
 
 void _glfwSetTextInputFocusCocoa(_GLFWwindow* window, GLFWbool focused)
 {
+    _GLFW_COCOA_MAIN(_glfwSetTextInputFocusCocoa(window, focused));
+
+    window->ns.textInputFocus = focused;
     if (!focused && [window->ns.view hasMarkedText])
         _glfwResetPreeditTextCocoa(window);
 }
 
 void _glfwSetIMEStatusCocoa(_GLFWwindow* window, int active)
 {
+    _GLFW_COCOA_MAIN(_glfwSetIMEStatusCocoa(window, active));
+
     @autoreleasepool {
 
     if (active)
@@ -2119,29 +2361,39 @@ void _glfwSetIMEStatusCocoa(_GLFWwindow* window, int active)
     else
     {
         TISInputSourceRef source = TISCopyCurrentASCIICapableKeyboardInputSource();
-        TISSelectInputSource(source);
-        CFRelease(source);
+        if (source)
+        {
+            TISSelectInputSource(source);
+            CFRelease(source);
+        }
     }
 
     // `NSTextInputContextKeyboardSelectionDidChangeNotification` is sometimes
     // not called immediately after this, so call the callback here.
-    _glfwInputIMEStatus(window);
+    _glfwPostEventCocoa(window, ^{
+        _glfwInputIMEStatus(window);
+    });
 
     } // autoreleasepool
 }
 
 int _glfwGetIMEStatusCocoa(_GLFWwindow* window)
 {
+    _GLFW_COCOA_RETURN(_glfwGetIMEStatusCocoa(window));
+
     @autoreleasepool {
 
     NSArray* asciiInputSources =
         CFBridgingRelease(TISCreateASCIICapableInputSourceList());
 
     TISInputSourceRef currentSource = TISCopyCurrentKeyboardInputSource();
+    if (!currentSource)
+        return GLFW_FALSE;
+
     NSString* currentSourceID =
         (__bridge NSString *) TISGetInputSourceProperty(currentSource,
                                                         kTISPropertyInputSourceID);
-    CFRelease(currentSource);
+    GLFWbool active = GLFW_TRUE;
 
     for (int i = 0; i < [asciiInputSources count]; i++)
     {
@@ -2150,11 +2402,15 @@ int _glfwGetIMEStatusCocoa(_GLFWwindow* window)
         NSString* asciiSourceID =
             (__bridge NSString *) TISGetInputSourceProperty(asciiSource,
                                                             kTISPropertyInputSourceID);
-        if ([asciiSourceID compare:currentSourceID] == NSOrderedSame)
-            return GLFW_FALSE;
+        if ([asciiSourceID isEqualToString:currentSourceID])
+        {
+            active = GLFW_FALSE;
+            break;
+        }
     }
 
-    return GLFW_TRUE;
+    CFRelease(currentSource);
+    return active;
 
     } // autoreleasepool
 }
@@ -2228,20 +2484,8 @@ VkResult _glfwCreateWindowSurfaceCocoa(VkInstance instance,
 {
     @autoreleasepool {
 
-    // NOTE: Create the layer here as makeBackingLayer should not return nil
-    window->ns.layer = [CAMetalLayer layer];
-    if (!window->ns.layer)
-    {
-        _glfwInputError(GLFW_PLATFORM_ERROR,
-                        "Cocoa: Failed to create layer for view");
+    if (_glfw.ns.eventCondition && !createMetalLayer(window))
         return VK_ERROR_EXTENSION_NOT_PRESENT;
-    }
-
-    if (window->ns.scaleFramebuffer)
-        [window->ns.layer setContentsScale:[window->ns.object backingScaleFactor]];
-
-    [window->ns.view setLayer:window->ns.layer];
-    [window->ns.view setWantsLayer:YES];
 
     VkResult err;
 

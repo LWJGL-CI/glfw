@@ -110,15 +110,13 @@ static void closeJoystick(_GLFWjoystick* js)
         _glfw_free((void*) CFArrayGetValueAtIndex(js->ns.hats, i));
     CFRelease(js->ns.hats);
 
+    CFRelease(js->ns.device);
     _glfwFreeJoystick(js);
 }
 
 // Callback for user-initiated joystick addition
 //
-static void matchCallback(void* context,
-                          IOReturn result,
-                          void* sender,
-                          IOHIDDeviceRef device)
+static void connectJoystick(IOHIDDeviceRef device)
 {
     int jid;
     char name[256];
@@ -275,6 +273,7 @@ static void matchCallback(void* context,
                             (int) CFArrayGetCount(buttons),
                             (int) CFArrayGetCount(hats));
 
+    CFRetain(device);
     js->ns.device  = device;
     js->ns.axes    = axes;
     js->ns.buttons = buttons;
@@ -283,12 +282,19 @@ static void matchCallback(void* context,
     _glfwInputJoystick(js, GLFW_CONNECTED);
 }
 
+static void matchCallback(void* context,
+                          IOReturn result,
+                          void* sender,
+                          IOHIDDeviceRef device)
+{
+    // Copying the block retains the device until the owner processes it.
+    id object = (id) device;
+    _glfwPostEventCocoa(NULL, ^{ connectJoystick((IOHIDDeviceRef) object); });
+}
+
 // Callback for user-initiated joystick removal
 //
-static void removeCallback(void* context,
-                           IOReturn result,
-                           void* sender,
-                           IOHIDDeviceRef device)
+static void disconnectJoystick(IOHIDDeviceRef device)
 {
     for (int jid = 0;  jid <= GLFW_JOYSTICK_LAST;  jid++)
     {
@@ -300,6 +306,16 @@ static void removeCallback(void* context,
     }
 }
 
+static void removeCallback(void* context,
+                           IOReturn result,
+                           void* sender,
+                           IOHIDDeviceRef device)
+{
+    // Copying the block retains the device until the owner processes it.
+    id object = (id) device;
+    _glfwPostEventCocoa(NULL, ^{ disconnectJoystick((IOHIDDeviceRef) object); });
+}
+
 
 //////////////////////////////////////////////////////////////////////////
 //////                       GLFW platform API                      //////
@@ -307,6 +323,8 @@ static void removeCallback(void* context,
 
 GLFWbool _glfwInitJoysticksCocoa(void)
 {
+    _GLFW_COCOA_RETURN(_glfwInitJoysticksCocoa());
+
     CFMutableArrayRef matching;
     const long usages[] =
     {
@@ -376,25 +394,40 @@ GLFWbool _glfwInitJoysticksCocoa(void)
                                     kCFRunLoopDefaultMode);
     IOHIDManagerOpen(_glfw.ns.hidManager, kIOHIDOptionsTypeNone);
 
-    // Execute the run loop once in order to register any initially-attached
-    // joysticks
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);
+    if (_glfw.ns.eventCondition)
+    {
+        // Existing devices must be available before the first event poll.
+        CFSetRef devices = IOHIDManagerCopyDevices(_glfw.ns.hidManager);
+        if (devices)
+        {
+            for (id device in (NSSet*) devices)
+                connectJoystick((IOHIDDeviceRef) device);
+            CFRelease(devices);
+        }
+    }
+    else
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);
     return GLFW_TRUE;
 }
 
 void _glfwTerminateJoysticksCocoa(void)
 {
+    if (!_glfw.ns.hidManager)
+        return;
+
+    _GLFW_COCOA_MAIN(_glfwTerminateJoysticksCocoa());
+
+    IOHIDManagerUnscheduleFromRunLoop(_glfw.ns.hidManager,
+                                      CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+    IOHIDManagerClose(_glfw.ns.hidManager, kIOHIDOptionsTypeNone);
     for (int jid = 0;  jid <= GLFW_JOYSTICK_LAST;  jid++)
     {
         if (_glfw.joysticks[jid].connected)
             closeJoystick(&_glfw.joysticks[jid]);
     }
 
-    if (_glfw.ns.hidManager)
-    {
-        CFRelease(_glfw.ns.hidManager);
-        _glfw.ns.hidManager = NULL;
-    }
+    CFRelease(_glfw.ns.hidManager);
+    _glfw.ns.hidManager = NULL;
 }
 
 

@@ -299,76 +299,102 @@ void _glfwPollMonitorsCocoa(void)
     uint32_t displayCount;
     CGGetOnlineDisplayList(0, NULL, &displayCount);
     CGDirectDisplayID* displays = _glfw_calloc(displayCount, sizeof(CGDirectDisplayID));
+    if (displayCount && !displays)
+        return;
     CGGetOnlineDisplayList(displayCount, displays, &displayCount);
 
-    for (int i = 0;  i < _glfw.monitorCount;  i++)
-        _glfw.monitors[i]->ns.screen = nil;
+    // Snapshot AppKit screen information on the main thread.  Deliver the
+    // changes on the caller so monitor callbacks can safely use GLFW.
+    _GLFWmonitor** connected = _glfw_calloc(displayCount, sizeof(_GLFWmonitor*));
+    if (displayCount && !connected)
+    {
+        _glfw_free(displays);
+        return;
+    }
+    __block uint32_t connectedCount = 0;
 
     _GLFWmonitor** disconnected = NULL;
     uint32_t disconnectedCount = _glfw.monitorCount;
     if (disconnectedCount)
     {
         disconnected = _glfw_calloc(_glfw.monitorCount, sizeof(_GLFWmonitor*));
+        if (!disconnected)
+        {
+            _glfw_free(connected);
+            _glfw_free(displays);
+            return;
+        }
         memcpy(disconnected,
                _glfw.monitors,
                _glfw.monitorCount * sizeof(_GLFWmonitor*));
     }
 
-    for (uint32_t i = 0;  i < displayCount;  i++)
-    {
-        if (CGDisplayIsAsleep(displays[i]))
-            continue;
-
-        const uint32_t unitNumber = CGDisplayUnitNumber(displays[i]);
-        NSScreen* screen = nil;
-
-        for (screen in [NSScreen screens])
+    _glfwDispatchCocoa(^{
+        for (uint32_t i = 0;  i < displayCount;  i++)
         {
-            NSNumber* screenNumber = [screen deviceDescription][@"NSScreenNumber"];
+            if (CGDisplayIsAsleep(displays[i]))
+                continue;
+
+            const uint32_t unitNumber = CGDisplayUnitNumber(displays[i]);
+            NSScreen* screen = nil;
+
+            for (screen in [NSScreen screens])
+            {
+                NSNumber* screenNumber = [screen deviceDescription][@"NSScreenNumber"];
+
+                // HACK: Compare unit numbers instead of display IDs to work around
+                //       display replacement on machines with automatic graphics
+                //       switching
+                if (CGDisplayUnitNumber([screenNumber unsignedIntValue]) == unitNumber)
+                    break;
+            }
 
             // HACK: Compare unit numbers instead of display IDs to work around
             //       display replacement on machines with automatic graphics
             //       switching
-            if (CGDisplayUnitNumber([screenNumber unsignedIntValue]) == unitNumber)
-                break;
-        }
-
-        // HACK: Compare unit numbers instead of display IDs to work around
-        //       display replacement on machines with automatic graphics
-        //       switching
-        uint32_t j;
-        for (j = 0;  j < disconnectedCount;  j++)
-        {
-            if (disconnected[j] && disconnected[j]->ns.unitNumber == unitNumber)
+            uint32_t j;
+            for (j = 0;  j < disconnectedCount;  j++)
             {
-                disconnected[j]->ns.screen = screen;
-                disconnected[j] = NULL;
-                break;
+                if (disconnected[j] && disconnected[j]->ns.unitNumber == unitNumber)
+                {
+                    [disconnected[j]->ns.screen release];
+                    disconnected[j]->ns.screen = [screen retain];
+                    disconnected[j] = NULL;
+                    break;
+                }
             }
+
+            if (j < disconnectedCount)
+                continue;
+
+            const CGSize size = CGDisplayScreenSize(displays[i]);
+            char* name = getMonitorName(displays[i], screen);
+            if (!name)
+                continue;
+
+            _GLFWmonitor* monitor = _glfwAllocMonitor(name, size.width, size.height);
+            monitor->ns.displayID  = displays[i];
+            monitor->ns.unitNumber = unitNumber;
+            monitor->ns.screen     = [screen retain];
+
+            _glfw_free(name);
+
+            CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displays[i]);
+            if (mode)
+            {
+                if (CGDisplayModeGetRefreshRate(mode) == 0.0)
+                    monitor->ns.fallbackRefreshRate = getFallbackRefreshRate(displays[i]);
+                CGDisplayModeRelease(mode);
+            }
+
+            connected[connectedCount++] = monitor;
         }
+    });
 
-        if (j < disconnectedCount)
-            continue;
+    for (uint32_t i = 0;  i < connectedCount;  i++)
+        _glfwInputMonitor(connected[i], GLFW_CONNECTED, _GLFW_INSERT_LAST);
 
-        const CGSize size = CGDisplayScreenSize(displays[i]);
-        char* name = getMonitorName(displays[i], screen);
-        if (!name)
-            continue;
-
-        _GLFWmonitor* monitor = _glfwAllocMonitor(name, size.width, size.height);
-        monitor->ns.displayID  = displays[i];
-        monitor->ns.unitNumber = unitNumber;
-        monitor->ns.screen     = screen;
-
-        _glfw_free(name);
-
-        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displays[i]);
-        if (CGDisplayModeGetRefreshRate(mode) == 0.0)
-            monitor->ns.fallbackRefreshRate = getFallbackRefreshRate(displays[i]);
-        CGDisplayModeRelease(mode);
-
-        _glfwInputMonitor(monitor, GLFW_CONNECTED, _GLFW_INSERT_LAST);
-    }
+    _glfw_free(connected);
 
     for (uint32_t i = 0;  i < disconnectedCount;  i++)
     {
@@ -384,6 +410,8 @@ void _glfwPollMonitorsCocoa(void)
 //
 void _glfwSetVideoModeCocoa(_GLFWmonitor* monitor, const GLFWvidmode* desired)
 {
+    _GLFW_COCOA_MAIN(_glfwSetVideoModeCocoa(monitor, desired));
+
     GLFWvidmode current;
     _glfwGetVideoModeCocoa(monitor, &current);
 
@@ -427,6 +455,8 @@ void _glfwSetVideoModeCocoa(_GLFWmonitor* monitor, const GLFWvidmode* desired)
 //
 void _glfwRestoreVideoModeCocoa(_GLFWmonitor* monitor)
 {
+    _GLFW_COCOA_MAIN(_glfwRestoreVideoModeCocoa(monitor));
+
     if (monitor->ns.previousMode)
     {
         CGDisplayFadeReservationToken token = beginFadeReservation();
@@ -446,10 +476,15 @@ void _glfwRestoreVideoModeCocoa(_GLFWmonitor* monitor)
 
 void _glfwFreeMonitorCocoa(_GLFWmonitor* monitor)
 {
+    _GLFW_COCOA_MAIN(_glfwFreeMonitorCocoa(monitor));
+
+    [monitor->ns.screen release];
 }
 
 void _glfwGetMonitorPosCocoa(_GLFWmonitor* monitor, int* xpos, int* ypos)
 {
+    _GLFW_COCOA_MAIN(_glfwGetMonitorPosCocoa(monitor, xpos, ypos));
+
     @autoreleasepool {
 
     const CGRect bounds = CGDisplayBounds(monitor->ns.displayID);
@@ -465,6 +500,8 @@ void _glfwGetMonitorPosCocoa(_GLFWmonitor* monitor, int* xpos, int* ypos)
 void _glfwGetMonitorContentScaleCocoa(_GLFWmonitor* monitor,
                                       float* xscale, float* yscale)
 {
+    _GLFW_COCOA_MAIN(_glfwGetMonitorContentScaleCocoa(monitor, xscale, yscale));
+
     @autoreleasepool {
 
     if (!monitor->ns.screen)
@@ -488,6 +525,8 @@ void _glfwGetMonitorWorkareaCocoa(_GLFWmonitor* monitor,
                                   int* xpos, int* ypos,
                                   int* width, int* height)
 {
+    _GLFW_COCOA_MAIN(_glfwGetMonitorWorkareaCocoa(monitor, xpos, ypos, width, height));
+
     @autoreleasepool {
 
     if (!monitor->ns.screen)
@@ -512,6 +551,8 @@ void _glfwGetMonitorWorkareaCocoa(_GLFWmonitor* monitor,
 
 GLFWvidmode* _glfwGetVideoModesCocoa(_GLFWmonitor* monitor, int* count)
 {
+    _GLFW_COCOA_RETURN(_glfwGetVideoModesCocoa(monitor, count));
+
     @autoreleasepool {
 
     *count = 0;
@@ -552,6 +593,8 @@ GLFWvidmode* _glfwGetVideoModesCocoa(_GLFWmonitor* monitor, int* count)
 
 GLFWbool _glfwGetVideoModeCocoa(_GLFWmonitor* monitor, GLFWvidmode *mode)
 {
+    _GLFW_COCOA_RETURN(_glfwGetVideoModeCocoa(monitor, mode));
+
     @autoreleasepool {
 
     CGDisplayModeRef native = CGDisplayCopyDisplayMode(monitor->ns.displayID);
@@ -570,6 +613,8 @@ GLFWbool _glfwGetVideoModeCocoa(_GLFWmonitor* monitor, GLFWvidmode *mode)
 
 GLFWbool _glfwGetGammaRampCocoa(_GLFWmonitor* monitor, GLFWgammaramp* ramp)
 {
+    _GLFW_COCOA_RETURN(_glfwGetGammaRampCocoa(monitor, ramp));
+
     @autoreleasepool {
 
     uint32_t size = CGDisplayGammaTableCapacity(monitor->ns.displayID);
@@ -599,6 +644,8 @@ GLFWbool _glfwGetGammaRampCocoa(_GLFWmonitor* monitor, GLFWgammaramp* ramp)
 
 void _glfwSetGammaRampCocoa(_GLFWmonitor* monitor, const GLFWgammaramp* ramp)
 {
+    _GLFW_COCOA_MAIN(_glfwSetGammaRampCocoa(monitor, ramp));
+
     @autoreleasepool {
 
     CGGammaValue* values = _glfw_calloc(ramp->size * 3, sizeof(CGGammaValue));
