@@ -120,7 +120,7 @@ information on what to include when reporting a bug.
 
 ## Changelog since 3.5
 
-None.
+ - Added `glfwSetTextInputFocus` to control text input focus within a window (#2130)
 
 ## Changelog since 3.4
 

@@ -365,6 +365,16 @@ typedef struct _GLFWscaleWayland
     int32_t                     factor;
 } _GLFWscaleWayland;
 
+// Text input v3 state to be applied on the next done event
+//
+typedef struct _GLFWpendingTextWayland
+{
+    char*                       preedit;
+    char*                       commit;
+    int32_t                     cursorBegin;
+    int32_t                     cursorEnd;
+} _GLFWpendingTextWayland;
+
 // Wayland-specific per-window data
 //
 typedef struct _GLFWwindowWayland
@@ -436,6 +446,16 @@ typedef struct _GLFWwindowWayland
         uint32_t                    buttonPressSerial;
         const char*                 cursorName;
     } fallback;
+
+    struct zwp_text_input_v1*   textInputV1;
+    struct {
+        int32_t                 cursor;
+        char*                   commitTextOnReset;
+    } textInputV1Context;
+
+    struct zwp_text_input_v3*   textInputV3;
+    GLFWbool                    textInputV3Entered;
+    _GLFWpendingTextWayland     pendingText;
 } _GLFWwindowWayland;
 
 // Wayland-specific global data
@@ -461,6 +481,8 @@ typedef struct _GLFWlibraryWayland
     struct xdg_activation_v1*               activationManager;
     struct wp_fractional_scale_manager_v1*  fractionalScaleManager;
     struct wp_pointer_warp_v1*  pointerWarp;
+    struct zwp_text_input_manager_v1*       textInputManagerV1;
+    struct zwp_text_input_manager_v3*       textInputManagerV3;
 
     _GLFWofferWayland*          offers;
     unsigned int                offerCount;
@@ -710,6 +732,12 @@ void _glfwDestroyCursorWayland(_GLFWcursor* cursor);
 void _glfwSetCursorWayland(_GLFWwindow* window, _GLFWcursor* cursor);
 void _glfwSetClipboardStringWayland(const char* string);
 const char* _glfwGetClipboardStringWayland(void);
+
+void _glfwUpdatePreeditCursorRectangleWayland(_GLFWwindow* window);
+void _glfwResetPreeditTextWayland(_GLFWwindow* window);
+void _glfwSetTextInputFocusWayland(_GLFWwindow* window, GLFWbool focused);
+void _glfwSetIMEStatusWayland(_GLFWwindow* window, int active);
+int _glfwGetIMEStatusWayland(_GLFWwindow* window);
 
 EGLenum _glfwGetEGLPlatformWayland(EGLint** attribs);
 EGLNativeDisplayType _glfwGetEGLNativeDisplayWayland(void);
